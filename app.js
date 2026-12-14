@@ -101,25 +101,231 @@ function card(name,match){
 function searchBox(value=""){
  return '<form class="search" role="search"><input type="search" name="q" aria-label="搜索资料" placeholder="搜姓名、机构、装置或路线" value="'+escapeHTML(value)+'"><button>搜索</button></form>';
 }
-function heroArt(){
- const canvas=document.querySelector("canvas");
- if(!canvas)return;
- const w=620,h=270;
- canvas.width=w*2;canvas.height=h*2;
- const ctx=canvas.getContext("2d");if(!ctx)return;ctx.scale(2,2);
- // Geometric illustration of toroidal magnetic surfaces, drawn locally.
- const project=(u,v)=>{
- const r=141+54*Math.cos(v),x=r*Math.cos(u),y=r*Math.sin(u),z=54*Math.sin(v);
- return [w*.58+x*.98-y*.18,h*.5+x*.14+y*.36-z*.97];
- };
- function curve(fn,count,color){
- ctx.beginPath();ctx.strokeStyle=color;ctx.lineWidth=1.25;
- for(let i=0;i<=count;i++){const [x,y]=fn(i/count*2*Math.PI);if(i)ctx.lineTo(x,y);else ctx.moveTo(x,y)}
- ctx.stroke();
- }
- for(let i=0;i<60;i++)curve(v=>project(i*Math.PI/30,v),80,"rgba(143,218,191,.51)");
- for(let i=0;i<12;i++)curve(u=>project(u,Math.PI*i/6),100,"rgba(128,202,180,.42)");
- curve(u=>project(u,u*4+.6),420,"#dfb879");
+
+let stopHero;
+function heroArt(canvas) {
+  if (!canvas.getContext("2d")) return;
+  const tau = 2*Math.PI;
+  const {sin,cos}=Math;
+  function path(ctx,point,steps,color,width=1,start=0,end=tau) {
+    ctx.beginPath();
+    for(let i=0;i<=steps;i++){
+      const [x,y]=point(start+(end-start)*i/steps);
+      ctx.lineTo(x,y);
+    }
+    ctx.strokeStyle=color;
+    ctx.lineWidth=width;
+    ctx.stroke();
+  }
+  function halo(ctx,x,y,radius,color) {
+    const gradient=ctx.createRadialGradient(x,y,0,x,y,radius);
+    gradient.addColorStop(0,color);
+    gradient.addColorStop(1,"rgba(0,0,0,0)");
+    ctx.fillStyle=gradient;
+    ctx.fillRect(x-radius,y-radius,2*radius,2*radius);
+  }
+  const tilt=-.105;
+  const radius=148;
+  function torus(u,v,r=51) {
+    const a=radius+r*cos(v);
+    return [a*cos(u),a*sin(u)*.435-r*sin(v)*.9];
+  }
+  function mesh(ctx){
+    for(let i=0;i<48;i++){
+      const angle=tau*i/48;
+      const opacity=.325+.11*sin(angle);
+      path(ctx,v=>torus(angle,v),60,"rgba(153,225,201,"+opacity+")",.94);
+    }
+    for(let i=0;i<12;i++){
+      path(ctx,u=>torus(u,i*tau/12),154,"#8cdcca55",.85);
+    }
+  }
+  // Keep the grid and the spiral in the same projection. The ribbon runs just inside the mesh.
+  function makeOrbit(phase=0, radius=47) {
+    const points=[];
+    let length=0;
+    const full=new Path2D();
+    const back=new Path2D(), front=new Path2D();
+    for(let i=0;i<=640;i++){
+      const u=tau*i/640;
+      const v=4*u+.68+phase;
+      const [x,y]=torus(u,v,radius);
+      const facing=.9*sin(u)*cos(v)+.435*sin(v);
+      const prev=points[i-1];
+      if(prev){
+        const side=facing>0 ? front : back;
+        side.moveTo(prev.x,prev.y);
+        side.lineTo(x,y);
+        length+=Math.hypot(x-prev.x,y-prev.y);
+      }
+      full.lineTo(x,y);
+      points.push({x,y,length,facing});
+    }
+    function at(distance) {
+      distance=((distance%length)+length)%length;
+      let lo=0,hi=points.length-1;
+      while(hi-lo>1){
+        const mid=(lo+hi)>>1;
+        if(points[mid].length<distance)lo=mid;
+        else hi=mid;
+      }
+      const a=points[lo], b=points[hi];
+      const p=(distance-a.length)/(b.length-a.length);
+      return {x:a.x+(b.x-a.x)*p,y:a.y+(b.y-a.y)*p,facing:a.facing+(b.facing-a.facing)*p};
+    }
+    return {full,front,back,length,at};
+  }
+  function stroke(ctx,curve,color,width){
+    ctx.strokeStyle=color;
+    ctx.lineWidth=width;
+    ctx.stroke(curve);
+  }
+  function ribbonGlow(ctx,orbit){
+    for(let width=48;width>=4;width--){
+      const opacity=.127*Math.exp(-(width-4)/9);
+      ctx.globalAlpha=opacity;
+      stroke(ctx,orbit.full,"#ff7419",width);
+      ctx.globalAlpha=opacity*.65;
+      stroke(ctx,orbit.front,"#ff962f",width);
+    }
+    ctx.globalAlpha=1;
+  }
+  function movingLight(ctx,orbit,strands,t,gain){
+    const distance=(t/11+.31)*orbit.length;
+    const head=orbit.at(distance);
+    ctx.globalCompositeOperation="lighter";
+    // Short filaments travel around a common path with slightly different phases.
+    for(const [i,strand] of strands.entries()){
+      const segment=32+19*(i%4);
+      ctx.setLineDash([segment,strand.length/3-segment]);
+      ctx.lineDashOffset=-(distance*(.86+i*.032)+i*211);
+      ctx.globalAlpha=(.16+.45*gain)*(.82+.18*sin(t+i));
+      stroke(ctx,strand.full,i%2?"#ffa348":"#ffd27e",.93);
+    }
+    ctx.setLineDash([]);
+    const bright=.76+.24*head.facing;
+    const tail=new Path2D();
+    for(let i=36;i>=0;i--){
+      const point=orbit.at(distance-3*i);
+      tail.lineTo(point.x,point.y);
+    }
+    ctx.globalAlpha=(.22+.45*gain)*bright;
+    stroke(ctx,tail,"#ff9329",4.1);
+    for(let i=19;i>=0;i--){
+      const point=orbit.at(distance-3*i);
+      ctx.globalAlpha=bright*gain*(1-i/20)**2;
+      halo(ctx,point.x,point.y,11,"#fb8a21b0");
+    }
+    ctx.globalAlpha=bright;
+    halo(ctx,head.x,head.y,15,"#ff9235f5");
+    halo(ctx,head.x,head.y,5.6,"#fff0a9");
+    ctx.fillStyle="#fff9d8";
+    ctx.beginPath();ctx.arc(head.x,head.y,2.1,0,tau);ctx.fill();
+  }
+  const orbit=makeOrbit();
+  const strands=Array.from({length:7},(_,i)=>makeOrbit((i-3)*.031,47+3.35*sin(i*2.4)));
+  function renderScene(target) {
+    const box=target.getBoundingClientRect();
+    const density=Math.min(Math.max(devicePixelRatio||1,1.5),2);
+    target.width=Math.round(box.width*density);
+    target.height=Math.round(box.height*density);
+    const ctx=target.getContext("2d");
+    const scale=Math.min(target.width/450,target.height/276);
+    function setup(c) {
+      c.translate(target.width/2,target.height/2);
+      c.scale(scale,scale);
+      c.rotate(tilt);
+      c.lineCap="round";c.lineJoin="round";
+    }
+    function layer(draw){
+      const buffer=document.createElement("canvas");
+      buffer.width=target.width;buffer.height=target.height;
+      const c=buffer.getContext("2d");
+      setup(c);draw(c);
+      return buffer;
+    }
+    const grid=layer(mesh);
+    const beam=layer(c=>ribbonGlow(c,orbit));
+    const line=layer(c=>{
+      stroke(c,orbit.full,"#ee9238",2.65);
+      stroke(c,orbit.full,"#ffce7b",.85);
+    });
+    const near=layer(c=>{
+      stroke(c,orbit.front,"#ffa13a",3.6);
+      stroke(c,orbit.front,"#ffdf91",1.75);
+      stroke(c,orbit.front,"#fff6c1",.68);
+    });
+    return t=>{
+      const gain=.78;
+      ctx.clearRect(0,0,target.width,target.height);
+      ctx.save();
+      ctx.translate(target.width/2,target.height/2);
+      ctx.rotate(.038*sin(t*tau/22));
+      ctx.translate(-target.width/2,-target.height/2);
+      ctx.globalCompositeOperation="lighter";
+      ctx.globalAlpha=gain*(.94+.06*sin(t*tau/5.5));
+      ctx.drawImage(beam,0,0);
+      ctx.globalCompositeOperation="source-over";
+      ctx.globalAlpha=.68;
+      ctx.drawImage(line,0,0);
+      ctx.globalAlpha=1;
+      ctx.drawImage(grid,0,0);
+      ctx.drawImage(near,0,0);
+      setup(ctx);
+      movingLight(ctx,orbit,strands,t,gain);
+      ctx.restore();
+    };
+  }
+
+  const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+  let elapsed = 0, previous = 0, frame = 0, visible = false;
+  let draw;
+  function resize() {
+    if (!canvas.isConnected || !canvas.clientWidth) return;
+    draw = renderScene(canvas);
+    draw(elapsed);
+  }
+  function animate(now) {
+    const delta = now - previous;
+    if (delta >= 1000 / 24) {
+      elapsed += Math.min(delta,100) / 1000;
+      previous = now;
+      draw(elapsed);
+    }
+    frame = requestAnimationFrame(animate);
+  }
+  function sync() {
+    cancelAnimationFrame(frame);
+    if (visible && !document.hidden && !reduced.matches && canvas.isConnected && draw) {
+      previous = performance.now();
+      frame = requestAnimationFrame(animate);
+    }
+  }
+  const viewport = new IntersectionObserver(([entry]) => {
+    visible = entry.isIntersecting;
+    sync();
+  });
+  const dimensions = new ResizeObserver(() => {
+    if (!draw || canvas.clientWidth !== width || canvas.clientHeight !== height) {
+      width = canvas.clientWidth;
+      height = canvas.clientHeight;
+      resize();
+      sync();
+    }
+  });
+  let width = canvas.clientWidth, height = canvas.clientHeight;
+  resize();
+  dimensions.observe(canvas);
+  viewport.observe(canvas);
+  document.addEventListener("visibilitychange",sync);
+  reduced.addEventListener("change",sync);
+  return () => {
+    cancelAnimationFrame(frame);
+    dimensions.disconnect();
+    viewport.disconnect();
+    document.removeEventListener("visibilitychange",sync);
+    reduced.removeEventListener("change",sync);
+  };
 }
 function home(selected=""){
  const directions = [...researchDirections].sort((a,b) => researchers.filter(n=>records[n][4]===b).length - researchers.filter(n=>records[n][4]===a).length);
@@ -135,7 +341,7 @@ function home(selected=""){
  '<div class="sectionhead"><h2>研究人员</h2><a href="#/browse">全部目录 →</a></div>'+
  '<div class="directions" aria-label="按研究方向筛选">'+filters+'</div>'+groups.join("")+
  '<div class="sectionhead"><h2>按研究方向浏览</h2></div><section class="paper">'+researchDirections.map(r=>'<a class="listlink" href="'+url("route",r)+'">'+r+'</a>').join("")+'</section>';
- heroArt();
+ stopHero = heroArt(main.querySelector(".hero canvas"));
 }
 function options(arr,all){return '<option value="">'+all+'</option>'+arr.map(x=>'<option>'+x+'</option>').join("")}
 function browse(page,query){
@@ -195,6 +401,8 @@ function updates(){
  main.innerHTML='<div class="breadcrumb"><a href="#/">首页</a>　/　更新记录</div><section class="paper record"><div class="minor">'+edition.month+'</div><h1 class="title">本月更新</h1><p>'+edition.note+'</p><div class="sectionhead"><h2>从这里读起</h2></div>'+edition.entries.map(n=>'<a class="listlink" href="'+recordURL(n)+'">'+n+'　·　'+records[n][4]+'</a>').join("")+'</section>';
 }
 function render(){
+ stopHero?.();
+ stopHero = undefined;
  const previousMapTop=document.querySelector(".map-shell")?.getBoundingClientRect().top;
  if(modal.open)modal.close();
  let page="",value="";try{const parts=location.hash.slice(2).split("/");page=parts[0];value=decodeURIComponent(parts[1]||"")}catch{page="missing"}
