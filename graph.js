@@ -78,7 +78,7 @@ function drawMapSegment(line, x, y, dx, dy) {
   line.style.transform = "rotate(" + Math.atan2(dy,dx) + "rad)";
 }
 
-function placeRelationLabels(edges, nodes, positions) {
+function placeRelationLabels(edges, nodes, positions, focus) {
   const occupied = [];
   function bounds(x, y, width, height) {
     const w = width / 2, h = height / 2;
@@ -90,7 +90,9 @@ function placeRelationLabels(edges, nodes, positions) {
   }
   // Short edges have the least room to slide a label along the line.
   const ordered = edges.map(edge => {
-    const start = positions.get(edge.a), end = positions.get(edge.b);
+    const reverse = edge.b === focus;
+    const start = positions.get(reverse ? edge.b : edge.a);
+    const end = positions.get(reverse ? edge.a : edge.b);
     const dx = end.x-start.x, dy = end.y-start.y;
     return {...edge, start, dx, dy, length:Math.hypot(dx,dy),
       width:edge.button.offsetWidth, height:edge.button.offsetHeight};
@@ -102,6 +104,9 @@ function placeRelationLabels(edges, nodes, positions) {
         for (const fraction of [.5,.4,.6,.3,.7,.2,.8]) {
           const anchorX = start.x + fraction*dx, anchorY = start.y + fraction*dy;
           const x = anchorX - normal*dy/length, y = anchorY + normal*dx/length;
+          // Keep a label within its spoke's sector before considering wider detours.
+          if (focus && offset < 120 && ordered.length >= 3 &&
+              Math.atan2(offset, fraction*length) > Math.PI/ordered.length) continue;
           const box = bounds(x,y,width,height);
           if (occupied.some(o => box.left < o.right+8 && box.right > o.left-8
               && box.top < o.bottom+8 && box.bottom > o.top-8)) continue;
@@ -120,7 +125,7 @@ function placeRelationLabels(edges, nodes, positions) {
 }
 
 function createResearchMap() {
-  const positions = layoutResearchMap();
+  const overview = layoutResearchMap();
   const shell = document.createElement("section");
   shell.className = "map-shell";
   shell.innerHTML = '<div class="map-view" tabindex="0" aria-label="研究关联图，方向键平移"><div class="map-world"></div></div><div class="map-bar"><span class="map-status"></span><div><button data-act="out" aria-label="缩小">−</button><button data-act="in" aria-label="放大">＋</button><button data-act="home">回到焦点</button><button data-act="all">全图</button></div></div>';
@@ -136,11 +141,8 @@ function createResearchMap() {
   const pointers = new Map();
   let moved = false;
   for (const [index,[a,b,label]] of links.entries()) {
-    const left = positions.get(a), right = positions.get(b);
-    const dx = right.x-left.x, dy = right.y-left.y;
     const line = document.createElement("div");
     line.className = "map-line";
-    drawMapSegment(line,left.x,left.y,dx,dy);
     const leader = document.createElement("div");
     leader.className = "map-leader";
     leader.hidden = true;
@@ -152,13 +154,11 @@ function createResearchMap() {
     world.append(line,leader,button);
     edges.push({a,b,line,leader,button});
   }
-  for (const [name,pos] of positions) {
+  for (const name of overview.keys()) {
     const button = document.createElement("a");
     const [type,,city,role,route] = records[name];
     button.className = "map-node"+(type==="研究人员"?" person":"");
     button.href = "#/record/"+encodeURIComponent(name);
-    button.style.left = pos.x+"px";
-    button.style.top = pos.y+"px";
     const title = document.createElement("b"), sub = document.createElement("small");
     title.textContent = name;
     if (name.length > 11) title.className = "long-name";
@@ -174,23 +174,76 @@ function createResearchMap() {
     world.append(button);
     nodes.set(name,button);
   }
-  let labelsReady = false;
-  function layoutLabels() {
-    if (!shell.isConnected) return;
-    placeRelationLabels(edges,nodes,positions);
-    labelsReady = true;
+  let showAll = false;
+  let manual = false;
+  function arrangeMap() {
+    if (!active || !shell.isConnected || !view.clientWidth) return;
+    const visibleEdges = showAll ? edges : edges.filter(e => e.a===active || e.b===active);
+    const positions = showAll ? overview : new Map([[active,{x:0,y:0}]]);
+    if (!showAll) {
+      // Use the same nodes for a radial close-up and the full network.
+      const portrait = view.clientWidth < 560;
+      const count = visibleEdges.length;
+      let start = -Math.PI/2;
+      if (count===4) start = Math.PI/4;
+      if (count<=2 && !portrait) start = 0;
+      const radiusX = portrait ? 148 : 252;
+      const radiusY = portrait ? 190 : 157;
+      visibleEdges.forEach(({a,b},i)=>{
+        const angle = start + i*2*Math.PI/count;
+        positions.set(a===active ? b : a,{x:radiusX*Math.cos(angle),y:radiusY*Math.sin(angle)});
+      });
+    }
+    const visibleNodes = new Map();
+    for (const [name,el] of nodes) {
+      el.hidden = !positions.has(name);
+      if (el.hidden) continue;
+      const point = positions.get(name);
+      el.style.left = point.x+"px";
+      el.style.top = point.y+"px";
+      visibleNodes.set(name,el);
+    }
+    for (const {a,b,button,line,leader} of edges) {
+      button.hidden = line.hidden = !showAll && a!==active && b!==active;
+      leader.hidden = true;
+      if (line.hidden) continue;
+      const left = positions.get(a), right = positions.get(b);
+      drawMapSegment(line,left.x,left.y,right.x-left.x,right.y-left.y);
+    }
+    placeRelationLabels(visibleEdges,visibleNodes,positions,showAll ? null : active);
+    if (manual) return;
+    let left=Infinity, right=-Infinity, top=Infinity, bottom=-Infinity;
+    function include(element) {
+      const x=parseFloat(element.style.left), y=parseFloat(element.style.top);
+      const w=element.offsetWidth/2, h=element.offsetHeight/2;
+      left=Math.min(left,x-w);
+      right=Math.max(right,x+w);
+      top=Math.min(top,y-h);
+      bottom=Math.max(bottom,y+h);
+    }
+    for (const node of visibleNodes.values()) include(node);
+    for (const {button} of visibleEdges) include(button);
+    const width=view.clientWidth-32, height=view.clientHeight-32;
+    if (width<=0 || height<=0) return;
+    zoom=Math.min(1.1,width/(right-left),height/(bottom-top));
+    // Stay close to the selected node while keeping its entire neighborhood visible.
+    const target=showAll || visibleEdges.length===1 ? {x:(left+right)/2,y:(top+bottom)/2} : positions.get(active);
+    center={
+      x:Math.max(right-width/(2*zoom),Math.min(left+width/(2*zoom),target.x)),
+      y:Math.max(bottom-height/(2*zoom),Math.min(top+height/(2*zoom),target.y))
+    };
+    paint();
   }
-  const sizeObserver = new ResizeObserver(layoutLabels);
-  for (const node of nodes.values()) sizeObserver.observe(node);
-  for (const {button} of edges) sizeObserver.observe(button);
+  const sizeObserver = new ResizeObserver(arrangeMap);
+  sizeObserver.observe(view);
+  document.fonts.ready.then(arrangeMap);
   function paint() {
     world.style.transform = 'translate('+(-center.x*zoom)+'px,'+(-center.y*zoom)+'px) scale('+zoom+')';
   }
   function focus(name) {
-    if (!labelsReady) layoutLabels();
     active = name;
-    center = {...positions.get(name)};
-    zoom = Math.min(1,Math.max(.69,view.clientWidth/625));
+    showAll=false;
+    manual=false;
     const nearby = new Set([name]);
     for (const {a,b,line,leader,button} of edges) {
       const related = a===name || b===name;
@@ -204,10 +257,11 @@ function createResearchMap() {
       el.classList.toggle("nearby",nearby.has(n));
     }
     shell.querySelector(".map-status").textContent = "当前 · "+name;
-    paint();
+    arrangeMap();
   }
   function changeZoom(factor) {
-    zoom = Math.min(2.3,Math.max(.12,zoom*factor));
+    manual=true;
+    zoom = Math.min(2.3,Math.max(.035,zoom*factor));
     paint();
   }
   shell.querySelector(".map-bar").onclick = event => {
@@ -215,11 +269,9 @@ function createResearchMap() {
     if (act==="home") focus(active);
     if (act==="in" || act==="out") changeZoom(act==="in"?1.3:1/1.3);
     if (act==="all") {
-      const points = [...positions.values()], xs=points.map(p=>p.x),ys=points.map(p=>p.y);
-      const minX=Math.min(...xs),maxX=Math.max(...xs),minY=Math.min(...ys),maxY=Math.max(...ys);
-      center = {x:(minX+maxX)/2,y:(minY+maxY)/2};
-      zoom = Math.min(1.2,view.clientWidth/(maxX-minX+160),view.clientHeight/(maxY-minY+140));
-      paint();
+      showAll=true;
+      manual=false;
+      arrangeMap();
     }
   };
   view.onpointerdown = e => {
@@ -233,6 +285,7 @@ function createResearchMap() {
     const other = [...pointers].find(([id])=>id!==e.pointerId)?.[1];
     if (!moved && !other && Math.hypot(e.clientX-old.originX,e.clientY-old.originY)<5) return;
     moved=true;
+    manual=true;
     view.setPointerCapture(e.pointerId);
     if (other) {
       const before=Math.hypot(old.x-other.x,old.y-other.y);
@@ -251,7 +304,7 @@ function createResearchMap() {
   view.onpointerleave = e => {if(!view.hasPointerCapture(e.pointerId))pointers.delete(e.pointerId)};
   view.onkeydown=e=>{
     const delta={ArrowLeft:[-50,0],ArrowRight:[50,0],ArrowUp:[0,-50],ArrowDown:[0,50]}[e.key];
-    if(delta){e.preventDefault();center.x+=delta[0]/zoom;center.y+=delta[1]/zoom;paint();}
+    if(delta){e.preventDefault();manual=true;center.x+=delta[0]/zoom;center.y+=delta[1]/zoom;paint();}
   };
   return {shell,focus};
 }
